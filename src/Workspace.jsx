@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, ChevronDown, Columns3, Layers2, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
-import { initialPlot } from './csv.js';
+import { newChart, newSpace } from './workspaceState.js';
 import PlotSettings, { chartTitle } from './PlotSettings.jsx';
 
 const Chart = lazy(() => import('./Chart.jsx'));
@@ -25,14 +25,6 @@ function Preview({ data }) {
   </details>;
 }
 
-function createChart(data, id) {
-  return { plot: initialPlot(data, id), title: '', showLegend: true, showGrid: true };
-}
-
-function createSpace(data, id) {
-  return { id, charts: [createChart(data, 1)], selected: 1, nextPlotId: 2 };
-}
-
 function DeleteSpaceDialog({ space, onCancel, onDelete }) {
   const dialog = useRef(null);
   const count = space.charts.length;
@@ -48,34 +40,33 @@ function DeleteSpaceDialog({ space, onCancel, onDelete }) {
   </dialog>;
 }
 
-export default function Workspace({ data }) {
-  const [spaces, setSpaces] = useState(() => [createSpace(data, 1)]);
-  const [active, setActive] = useState(1);
+export default function Workspace({ data, snapshot, setSnapshot }) {
+  const { spaces, active, nextSpaceId } = snapshot;
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const nextSpaceId = useRef(2);
   const tabs = useRef(null);
   const compact = useSyncExternalStore(subscribeToWidth, () => narrow.matches);
   const space = spaces.find(s => s.id === active);
   const selected = space?.charts.find(chart => chart.plot.id === space.selected);
 
   function editSpace(edit) {
-    setSpaces(all => all.map(s => s.id === active ? edit(s) : s));
+    setSnapshot(current => ({ ...current, spaces: current.spaces.map(s => s.id === active ? edit(s) : s) }));
+  }
+  function setActive(id) {
+    setSnapshot(current => current.active === id ? current : { ...current, active: id });
   }
   function editSelected(change) {
     editSpace(s => ({ ...s, charts: s.charts.map(chart => chart.plot.id === selected.plot.id ? change(chart) : chart) }));
   }
   function addSpace() {
-    const id = nextSpaceId.current++;
-    setSpaces(all => [...all, createSpace(data, id)]);
-    setActive(id);
+    const id = nextSpaceId;
+    setSnapshot(current => ({ spaces: [...current.spaces, newSpace(data, id)], active: id, nextSpaceId: id + 1 }));
     requestAnimationFrame(() => document.getElementById('space-tab-' + id)?.focus());
   }
   function removeSpace() {
     const index = spaces.indexOf(space);
     const next = spaces[index + 1] ?? spaces[index - 1];
     setConfirmDelete(false);
-    setSpaces(all => all.filter(s => s.id !== space.id));
-    setActive(next?.id ?? null);
+    setSnapshot(current => ({ ...current, spaces: current.spaces.filter(s => s.id !== space.id), active: next?.id ?? null }));
     requestAnimationFrame(() => document.getElementById(next ? 'space-tab-' + next.id : 'create-space')?.focus());
   }
   function selectPlot(id, fromPanel = false) {
@@ -93,7 +84,7 @@ export default function Workspace({ data }) {
   }
   function addPlot() {
     const id = space.nextPlotId;
-    editSpace(s => ({ ...s, nextPlotId: id + 1, selected: id, charts: [...s.charts, createChart(data, id)] }));
+    editSpace(s => ({ ...s, nextPlotId: id + 1, selected: id, charts: [...s.charts, newChart(data, id)] }));
     requestAnimationFrame(() => {
       const title = document.getElementById('plot-title-' + active + '-' + id);
       title?.focus({ preventScroll: true });

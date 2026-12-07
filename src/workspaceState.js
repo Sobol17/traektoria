@@ -1,0 +1,42 @@
+import { initialPlot } from './csv.js';
+
+export function newChart(data, id) {
+  return { plot: initialPlot(data, id), title: '', showLegend: true, showGrid: true };
+}
+
+export function newSpace(data, id) {
+  return { id, charts: [newChart(data, 1)], selected: 1, nextPlotId: 2 };
+}
+
+export function initialWorkspace(data) {
+  return { spaces: [newSpace(data, 1)], active: 1, nextSpaceId: 2 };
+}
+
+const plotTypes = ['line', 'scatter', 'bar', 'pie', 'histogram', 'bubble'];
+const positiveInt = value => Number.isSafeInteger(value) && value > 0;
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const column = (value, limit) => Number.isSafeInteger(value) && value >= 0 && value < limit;
+
+export function validWorkspace(snapshot, columnCount = Number.MAX_SAFE_INTEGER) {
+  if (!object(snapshot) || !Array.isArray(snapshot.spaces) || !positiveInt(snapshot.nextSpaceId)) return false;
+  const spaceIds = new Set();
+  for (const space of snapshot.spaces) {
+    if (!object(space) || !positiveInt(space.id) || space.id >= snapshot.nextSpaceId || spaceIds.has(space.id) ||
+      !positiveInt(space.nextPlotId) || !Array.isArray(space.charts) || !space.charts.length) return false;
+    spaceIds.add(space.id);
+    const chartIds = new Set();
+    for (const chart of space.charts) {
+      if (!object(chart) || typeof chart.title !== 'string' || typeof chart.showLegend !== 'boolean' ||
+        typeof chart.showGrid !== 'boolean' || !object(chart.plot)) return false;
+      const { plot } = chart;
+      if (!positiveInt(plot.id) || chartIds.has(plot.id) || plot.id >= space.nextPlotId || !plotTypes.includes(plot.type)) return false;
+      chartIds.add(plot.id);
+      if (!['x', 'category', 'pieValue', 'distribution', 'bubbleY', 'size'].every(key => column(plot[key], columnCount)) ||
+        !Array.isArray(plot.ys) || !plot.ys.every(value => column(value, columnCount)) ||
+        !(plot.right === null || (plot.ys.length > 1 && plot.ys.includes(plot.right))) ||
+        ![0, 5, 10, 20, 40].includes(plot.bins)) return false;
+    }
+    if (!chartIds.has(space.selected)) return false;
+  }
+  return spaceIds.size ? spaceIds.has(snapshot.active) : snapshot.active === null;
+}

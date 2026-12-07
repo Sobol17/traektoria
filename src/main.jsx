@@ -1,8 +1,11 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, Axis3D, CircleHelp, FileSpreadsheet, Layers2, LockKeyhole, Upload, X,
+  ArrowLeftRight, Axis3D, CircleHelp, CloudUpload, FileSpreadsheet, Layers2, LockKeyhole, Share2, Upload, X,
 } from 'lucide-react';
+import CloudDialog from './CloudDialog.jsx';
+import { cloudRequest, downloadSource, rememberOwnerKey, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
+import { initialWorkspace, validWorkspace } from './workspaceState.js';
 import './style.css';
 
 const Workspace = lazy(() => import('./Workspace.jsx'));
@@ -58,7 +61,7 @@ function Landing({ open, busy, onFile, error }) {
         </div>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="upload-actions">
-          <span className="privacy"><LockKeyhole size={15} />Файл остаётся на устройстве</span>
+          <span className="privacy"><LockKeyhole size={15} />Локальный просмотр</span>
           <button className="primary" onClick={open} disabled={busy}>
             <Upload size={17} />{busy ? 'Читаем файл…' : 'Выбрать файл'}
           </button>
@@ -69,46 +72,113 @@ function Landing({ open, busy, onFile, error }) {
 }
 
 function App() {
+  const [route] = useState(workspaceRoute);
   const [data, setData] = useState(null);
-  const [fileName, setFileName] = useState('');
+  const [file, setFile] = useState(null);
+  const [snapshot, setSnapshot] = useState(null);
+  const [cloud, setCloud] = useState(null);
+  const [dialog, setDialog] = useState(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [help, setHelp] = useState(false);
   const input = useRef(null);
+  const draftId = useRef(null);
   const worker = useRef(null);
+  const autosave = useWorkspaceAutosave(cloud, snapshot);
+
   useEffect(() => () => worker.current?.terminate(), []);
-  function read(file) {
+  useEffect(() => {
+    if (!route?.key) return;
+    const controller = new AbortController();
+    restore(route.key, controller.signal).catch(error => {
+      if (!controller.signal.aborted) setError(error.message);
+    });
+    return () => controller.abort();
+  }, []);
+
+  function parse(file) {
     worker.current?.terminate();
-    worker.current = null;
+    const parser = new Worker(new URL('./import.worker.js', import.meta.url), { type: 'module' });
+    worker.current = parser;
+    return new Promise((resolve, reject) => {
+      function finish(message) {
+        if (worker.current !== parser) return;
+        parser.terminate();
+        worker.current = null;
+        if (message.error) reject(new Error(message.error));
+        else resolve(message.data);
+      }
+      parser.onmessage = event => finish(event.data);
+      parser.onerror = () => finish({ error: 'Не удалось прочитать файл. Попробуйте выбрать его ещё раз.' });
+      parser.postMessage(file);
+    });
+  }
+
+  function showFile(file, data, snapshot) {
+    setData(data);
+    setFile(file);
+    draftId.current = null;
+    setSnapshot(snapshot);
+    setRevision(n => n + 1);
+  }
+
+  async function read(file) {
+    if (busy) return;
     setError('');
     if (!/\.(csv|tsv)$/i.test(file.name)) {
       setError('Выберите файл с расширением .csv или .tsv.');
-      setBusy(false);
       return;
     }
     setBusy(true);
-    const parser = new Worker(new URL('./import.worker.js', import.meta.url), { type: 'module' });
-    worker.current = parser;
-    function finish(message) {
-      if (worker.current !== parser) return;
-      if (message.error) setError(message.error);
-      else {
-        setData(message.data);
-        setFileName(file.name);
-        setRevision(n => n + 1);
-      }
+    try {
+      const data = await parse(file);
+      showFile(file, data, initialWorkspace(data));
+    } catch (error) {
+      setError(error.message);
+    } finally {
       setBusy(false);
-      parser.terminate();
-      worker.current = null;
     }
-    parser.onmessage = ({ data: message }) => finish(message);
-    parser.onerror = () => finish({ error: 'Не удалось открыть файл. Попробуйте выбрать его ещё раз.' });
-    parser.postMessage(file);
+  }
+
+  async function restore(key, signal) {
+    setBusy(true);
+    setError('');
+    try {
+      const info = await cloudRequest(key, { id: route.id, signal });
+      const file = await downloadSource(key, info, signal);
+      const data = await parse(file);
+      if (signal?.aborted) return;
+      if (!validWorkspace(info.snapshot, data.columns.length)) throw new Error('Сохранённые настройки графиков повреждены.');
+      showFile(file, data, info.snapshot);
+      setCloud({ ...info, key, owner: route.owner });
+      if (route.owner) rememberOwnerKey(key);
+      setDialog(null);
+    } finally {
+      if (!signal?.aborted) setBusy(false);
+    }
+  }
+
+  async function saveOnline(key) {
+    draftId.current ??= crypto.randomUUID();
+    const info = await uploadWorkspace(key, draftId.current, file, data.columns.length, snapshot);
+    rememberOwnerKey(key);
+    history.replaceState(null, '', '?workspace=' + info.id);
+    const saved = info.created;
+    setCloud({ ...info, key, owner: true, snapshot: saved ? snapshot : info.snapshot });
+    setDialog(saved ? 'share' : null);
+  }
+
+  async function rotateLink() {
+    const { shareToken } = await cloudRequest(cloud.key, { id: cloud.id, method: 'POST', action: 'rotate' });
+    setCloud(current => ({ ...current, shareToken }));
   }
 
   return <>
-    <a className="skip" href="#main">К содержимому</a>
+    <a className="skip" href="#main" onClick={event => {
+      event.preventDefault();
+      document.getElementById('main').focus();
+    }}>К содержимому</a>
     <header className="app-bar">
       <div className="bar-inner">
         <div className="identity">
@@ -116,34 +186,73 @@ function App() {
           <strong>Траектория</strong>
           <span className="product">Онлайн-лаборатория телеметрии</span>
         </div>
-        <button className="help-btn" onClick={() => setHelp(true)}>
-          <CircleHelp size={17} />Справка
-        </button>
+        <div className="cloud-actions">
+          {!route && !cloud && <button className="help-btn" onClick={() => setDialog('library')}>Мои пространства</button>}
+          <button className="help-btn" onClick={() => setHelp(true)}>
+            <CircleHelp size={17} />Справка
+          </button>
+        </div>
       </div>
     </header>
-    <main id="main" className={data ? 'work-page' : 'start-page'}>
+    <main id="main" tabIndex={-1} className={data || route ? 'work-page' : 'start-page'}>
       {data && (
         <div className="heading">
           <div>
             <h1>Графики поездки</h1>
             <p className="file-meta">
-              <strong><FileSpreadsheet size={16} />{fileName}</strong>
+              <strong><FileSpreadsheet size={16} />{file.name}</strong>
               <span>Строк: {formats.format(data.rows.length)}</span>
               <span>Столбцов: {data.columns.length}</span>
             </p>
           </div>
-          <button className="secondary" disabled={busy} onClick={() => input.current.click()}>
-            <ArrowLeftRight size={16} />{busy ? 'Читаем файл…' : 'Сменить файл'}
-          </button>
+          <div className="cloud-actions">
+            {cloud?.owner && <button className="primary" disabled={autosave.dirty} onClick={() => setDialog('share')}><Share2 size={16}/>Поделиться</button>}
+            {!cloud && <button className="primary" onClick={() => setDialog('save')}><CloudUpload size={16}/>Сохранить онлайн</button>}
+            {cloud ? <a className="secondary" href={location.pathname}>Новый файл</a> :
+              <button className="secondary" disabled={busy} onClick={() => input.current.click()}>
+                <ArrowLeftRight size={16} />{busy ? 'Читаем файл…' : 'Сменить файл'}
+              </button>}
+          </div>
         </div>
       )}
+      {cloud && <div className="cloud-state">
+        <span role="status">{autosave.failure ? autosave.failure.message :
+          autosave.dirty ? 'Сохраняем изменения…' : 'Изменения сохранены онлайн'}</span>
+        {autosave.failure && (autosave.failure.status === 409
+          ? <button className="secondary" onClick={autosave.loadLatest}>Загрузить общую версию вместо моих правок</button>
+          : <button className="secondary" onClick={autosave.retry}>Повторить сохранение</button>)}
+      </div>}
       <input ref={input} hidden type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" onChange={e => { if (e.target.files[0]) read(e.target.files[0]); e.target.value = ''; }}/>
       {data && error && <p role="alert" className="error">{error}</p>}
-      {data ? <Suspense fallback={<p role="status">Открываем пространство…</p>}><Workspace key={revision} data={data}/></Suspense> : <Landing busy={busy} error={error} open={() => input.current.click()} onFile={read}/>}
-      <span className="sr-only" role="status">{busy ? 'Читаем файл' : data ? 'Открыт файл ' + fileName : ''}</span>
+      {data ? <Suspense fallback={<p role="status">Открываем пространство…</p>}>
+        <Workspace key={revision} data={data} snapshot={snapshot} setSnapshot={setSnapshot}/>
+      </Suspense> : route ? <section className="panel empty-spaces">
+        <h1>Общее пространство</h1>
+        {error && <p className="error" role="alert">{error}</p>}
+        {busy && <p role="status">Открываем пространство…</p>}
+        {!busy && route.owner && <button className="primary" onClick={() => setDialog('restore')}>Открыть с ключом владельца</button>}
+        {!busy && <a className="secondary" href={location.pathname}>На главную</a>}
+      </section> : <Landing busy={busy} error={error} open={() => input.current.click()} onFile={read}/>}
+      <span className="sr-only" role="status">{busy ? 'Читаем файл' : data ? 'Открыт файл ' + file.name : ''}</span>
     </main>
     {help && <Help onClose={() => setHelp(false)}/>}
+    {dialog && <CloudDialog key={dialog} mode={dialog} info={cloud} onClose={() => setDialog(null)}
+      onSave={saveOnline} onRestore={restore} onRotate={rotateLink}/>}
   </>;
 }
 
-createRoot(document.getElementById('root')).render(<App/>);
+function Route() {
+  const [url, setUrl] = useState(() => location.href);
+  useEffect(() => {
+    const change = () => setUrl(location.href);
+    window.addEventListener('hashchange', change);
+    window.addEventListener('popstate', change);
+    return () => {
+      window.removeEventListener('hashchange', change);
+      window.removeEventListener('popstate', change);
+    };
+  }, []);
+  return <App key={url} />;
+}
+
+createRoot(document.getElementById('root')).render(<Route/>);

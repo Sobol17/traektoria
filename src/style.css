@@ -212,6 +212,19 @@ dialog { width: min(460px, calc(100% - 32px)); max-height: 92dvh; border: 1px so
 dialog::backdrop { background: rgb(38 34 29 / 32%); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .dialog-head h2 { font-size: 1.55rem; }
+.cloud-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cloud-actions a, .empty-spaces a { color: inherit; text-decoration: none; }
+.cloud-state {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+  margin: -12px 0 16px; color: var(--muted); font-size: .92rem;
+}
+.cloud-note { margin-top: 12px; color: var(--muted); font-size: .93rem; }
+.cloud-field, .cloud-field + .cloud-actions, .cloud-confirm, .cloud-library { margin-top: 16px; }
+.cloud-confirm { display: grid; gap: 8px; justify-items: start; }
+.cloud-library { display: grid; gap: 6px; max-height: 55dvh; overflow-y: auto; }
+.cloud-library a { display: grid; color: var(--ink); padding: 8px 0; overflow-wrap: anywhere; }
+.cloud-library time { color: var(--muted); font-size: .85rem; }
+.app-bar .cloud-actions { justify-content: flex-end; gap: 2px; }
 html:has(.fullscreen-chart[open]) { overflow: hidden; }
 .fullscreen-chart {
   position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh;
