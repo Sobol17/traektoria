@@ -4,7 +4,7 @@ import {
   ArrowLeftRight, Axis3D, Check, CircleHelp, FileSpreadsheet, Layers2, LockKeyhole, Share2, Upload, X,
 } from 'lucide-react';
 import CloudDialog from './CloudDialog.jsx';
-import { cloudRequest, copyWorkspaceLink, downloadSource, linkToSharedWorkspace, savedOwnerKey, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
+import { cloudRequest, copyWorkspaceLink, downloadSource, linkToSharedWorkspace, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
 import { initialWorkspace, validWorkspace } from './workspaceState.js';
 import './style.css';
 
@@ -97,7 +97,7 @@ function App() {
     if (!route) return;
     const controller = new AbortController();
     restore(route.key, controller.signal).catch(error => {
-      if (!controller.signal.aborted && !(route.owner && error.status === 401)) setError(error.message);
+      if (!controller.signal.aborted) setError(error.message);
     });
     return () => controller.abort();
   }, []);
@@ -170,17 +170,17 @@ function App() {
     }
   }
 
-  async function createShareLink(key) {
+  async function createShareLink() {
     draftId.current ??= crypto.randomUUID();
-    const info = await uploadWorkspace(key, draftId.current, file, data.columns.length, snapshot);
+    const info = await uploadWorkspace(draftId.current, file, data.columns.length, snapshot);
     if (!info.created) {
-      const { revision } = await cloudRequest(key, {
+      const { revision } = await cloudRequest(null, {
         id: info.id, method: 'PATCH', body: JSON.stringify({ snapshot, revision: info.revision }),
       });
       info.revision = revision;
     }
     history.replaceState(null, '', '?workspace=' + info.id);
-    setCloud({ ...info, key, owner: true, snapshot });
+    setCloud({ ...info, owner: true, snapshot });
     return linkToSharedWorkspace(info);
   }
 
@@ -190,28 +190,26 @@ function App() {
     if (dialog) requestAnimationFrame(() => shareButton.current?.focus({ preventScroll: true }));
   }
 
-  async function share(key) {
+  async function share() {
     setSharing(true);
     setShareError('');
     setToast(null);
     try {
-      const { link, copied } = await copyWorkspaceLink(cloud ? linkToSharedWorkspace(cloud) : createShareLink(key ?? savedOwnerKey()));
+      const { link, copied } = await copyWorkspaceLink(cloud ? linkToSharedWorkspace(cloud) : createShareLink());
       if (copied) showCopied();
       else {
         setFallbackLink(link);
         setDialog('copy');
       }
     } catch (error) {
-      if (key !== undefined) throw error;
-      if (error.status === 401) setDialog('authorize');
-      else setShareError(error.message);
+      setShareError(error.message);
     } finally {
       setSharing(false);
     }
   }
 
-  async function rotateLink(id, key) {
-    const { shareToken } = await cloudRequest(key, { id, method: 'POST', action: 'rotate' });
+  async function rotateLink(id) {
+    const { shareToken } = await cloudRequest(null, { id, method: 'POST', action: 'rotate' });
     setCloud(current => current?.id === id ? { ...current, shareToken } : current);
   }
 
@@ -274,14 +272,13 @@ function App() {
         <h1>Общее пространство</h1>
         {error && <p className="error" role="alert">{error}</p>}
         {busy && <p role="status">Открываем пространство…</p>}
-        {!busy && route.owner && <button className="primary" onClick={() => setDialog('restore')}>Открыть с ключом владельца</button>}
         {!busy && <a className="secondary" href={location.pathname}>На главную</a>}
       </section> : <Landing busy={busy} error={error} open={() => input.current.click()} onFile={read}/>}
       <span className="sr-only" role="status">{busy ? 'Читаем файл' : data ? 'Открыт файл ' + file.name : ''}</span>
     </main>
     {help && <Help onClose={() => setHelp(false)}/>}
     {dialog && <CloudDialog key={dialog} mode={dialog} link={fallbackLink} onClose={() => setDialog(null)}
-      onShare={share} onRestore={restore} onRotate={rotateLink} onCopy={showCopied}/>}
+      onRotate={rotateLink} onCopy={showCopied}/>}
     <div className="share-toast" role="status" aria-atomic="true">
       {toast && <span><Check size={17} aria-hidden="true" />{toast.message}</span>}
     </div>

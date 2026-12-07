@@ -1,8 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 
 const api = '/api/workspaces';
-const keyName = 'traektoria.owner';
+const browserKeyName = 'traektoria.browser';
 const maxCompressedSize = 3_900_000;
+const maxSourceSize = 128 * 1024 * 1024;
+const sourceSizeError = 'Размер исходного CSV для общего пространства превышает 128 МиБ.';
+let browserKey;
+
+function readOrCreateBrowserKey() {
+  if (browserKey) return browserKey;
+  try { browserKey = localStorage.getItem(browserKeyName); } catch { /* Continue without storage. */ }
+  if (!/^[a-f0-9]{64}$/.test(browserKey ?? '')) {
+    browserKey = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+    try { localStorage.setItem(browserKeyName, browserKey); } catch { /* Available in this tab. */ }
+  }
+  return browserKey;
+}
+
+function ownerToken() {
+  return navigator.locks?.request(browserKeyName, readOrCreateBrowserKey) ?? readOrCreateBrowserKey();
+}
 
 export function workspaceRoute() {
   const shared = new URLSearchParams(location.hash.slice(1)).get('share');
@@ -11,11 +28,7 @@ export function workspaceRoute() {
     return { id, key, owner: false };
   }
   const id = new URLSearchParams(location.search).get('workspace');
-  return id ? { id, key: savedOwnerKey(), owner: true } : null;
-}
-
-export function savedOwnerKey() {
-  try { return sessionStorage.getItem(keyName) ?? ''; } catch { return ''; }
+  return id ? { id, owner: true } : null;
 }
 
 export function linkToSharedWorkspace(info) {
@@ -45,7 +58,7 @@ export async function cloudRequest(key, { id, action, method = 'GET', body, sign
   const response = await fetch(api + '?' + query, {
     method, signal,
     headers: {
-      ...(key ? { Authorization: 'Bearer ' + key } : {}),
+      Authorization: key ? 'Bearer ' + key : 'Browser ' + await ownerToken(),
       ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
     },
     body,
@@ -59,7 +72,8 @@ export async function cloudRequest(key, { id, action, method = 'GET', body, sign
   return action === 'file' ? response : response.json();
 }
 
-export async function uploadWorkspace(key, id, file, columnCount, snapshot) {
+export async function uploadWorkspace(id, file, columnCount, snapshot) {
+  if (file.size > maxSourceSize) throw new Error(sourceSizeError);
   const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
   if (compressed.size > maxCompressedSize) {
     throw new Error('Файл после сжатия превышает 3,9 МБ. Для облачного сохранения выберите файл меньшего размера.');
@@ -70,12 +84,20 @@ export async function uploadWorkspace(key, id, file, columnCount, snapshot) {
   form.set('source', compressed, 'source.gz');
   form.set('columns', String(columnCount));
   form.set('snapshot', JSON.stringify(snapshot));
-  return cloudRequest(key, { method: 'POST', body: form });
+  return cloudRequest(null, { method: 'POST', body: form });
 }
 
 export async function downloadSource(key, info, signal) {
   const response = await cloudRequest(key, { id: info.id, action: 'file', signal });
-  const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+  let length = 0;
+  const sizeLimit = new TransformStream({
+    transform(chunk, output) {
+      length += chunk.byteLength;
+      if (length > maxSourceSize) throw new Error(sourceSizeError);
+      output.enqueue(chunk);
+    },
+  });
+  const stream = response.body.pipeThrough(new DecompressionStream('gzip')).pipeThrough(sizeLimit);
   const source = await new Response(stream).blob();
   return new File([source], info.name);
 }

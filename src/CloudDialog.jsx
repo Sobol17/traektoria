@@ -1,18 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, X } from 'lucide-react';
-import { cloudRequest, savedOwnerKey } from './cloudWorkspace.js';
+import { cloudRequest } from './cloudWorkspace.js';
 
 const headings = {
   library: 'Мои пространства',
-  restore: 'Открыть пространство',
-  authorize: 'Поделиться пространством',
   copy: 'Ссылка для преподавателя',
 };
 const timestamp = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
 
-export default function CloudDialog({ mode, link, onClose, onShare, onRestore, onRotate, onCopy }) {
+export default function CloudDialog({ mode, link, onClose, onRotate, onCopy }) {
   const dialog = useRef(null);
-  const [key, setKey] = useState(savedOwnerKey);
   const [rows, setRows] = useState(null);
   const [busy, setBusy] = useState(mode === 'library');
   const [notice, setNotice] = useState('');
@@ -21,34 +18,14 @@ export default function CloudDialog({ mode, link, onClose, onShare, onRestore, o
   useEffect(() => {
     if (mode !== 'library') return;
     const request = new AbortController();
-    cloudRequest(key, { signal: request.signal })
+    cloudRequest(null, { signal: request.signal })
       .then(setRows)
       .catch(error => {
-        if (!request.signal.aborted && error.status !== 401) setNotice(error.message);
+        if (!request.signal.aborted) setNotice(error.message);
       })
       .finally(() => { if (!request.signal.aborted) setBusy(false); });
     return () => request.abort();
   }, []);
-
-  async function submit(event) {
-    event.preventDefault();
-    const secret = key.trim();
-    setBusy(true);
-    setNotice('');
-    try {
-      if (mode === 'library') {
-        setRows(await cloudRequest(secret));
-      } else if (mode === 'restore') {
-        await onRestore(secret);
-      } else {
-        await onShare(secret);
-      }
-    } catch (error) {
-      setNotice(error.message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function copy() {
     try {
@@ -63,7 +40,7 @@ export default function CloudDialog({ mode, link, onClose, onShare, onRestore, o
     setBusy(true);
     setNotice('');
     try {
-      await onRotate(id, key.trim());
+      await onRotate(id);
       setNotice('Старая ссылка отключена. Новую можно скопировать из пространства.');
     } catch (error) {
       setNotice(error.message);
@@ -100,16 +77,7 @@ export default function CloudDialog({ mode, link, onClose, onShare, onRestore, o
           </details>
         </div>
       )) : <p>Сохранённых пространств пока нет.</p>}
-    </div> : mode === 'library' && busy && !key ? <p className="cloud-note" role="status">Открываем пространства…</p> : <form onSubmit={submit}>
-      {mode === 'authorize' && <p className="cloud-note">Введи ключ владельца, чтобы сохранить CSV и скопировать ссылку. Этот браузер запомнит вход.</p>}
-      <label className="field-label cloud-field">Ключ владельца
-        <input className="chart-name" type="password" autoComplete="current-password" required value={key}
-          disabled={busy} onChange={event => setKey(event.target.value)} />
-      </label>
-      <div className="cloud-actions">
-        <button className="primary" disabled={busy}>{busy ? 'Соединяемся…' : mode === 'authorize' ? 'Поделиться' : 'Открыть'}</button>
-      </div>
-    </form>}
+    </div> : busy ? <p className="cloud-note" role="status">Открываем пространства…</p> : null}
     {notice && <p className="cloud-note" role="status">{notice}</p>}
   </dialog>;
 }
