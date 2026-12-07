@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { validWorkspace } from '../src/workspaceState.js';
 import { workspaceAccess } from '../server/workspaceAccess.js';
+import { hasCloudSession, sessionCookie, validAccessCode } from '../server/cloudSession.js';
 
 const table = '/rest/v1/trajectory_workspaces';
 const metadata = 'id,file_name,column_count,snapshot,revision,share_token';
@@ -16,6 +17,7 @@ function database() {
   return async (query, { method = 'GET', body, prefer = 'return=representation' } = {}) => {
     const response = await fetch(url.replace(/\/$/, '') + table + query, {
       method,
+      signal: AbortSignal.timeout(15_000),
       headers: {
         apikey: key,
         ...(key.startsWith('eyJ') ? { Authorization: 'Bearer ' + key } : {}),
@@ -42,16 +44,36 @@ function view(row, owner) {
 
 export default {
   async fetch(request) {
-    if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY || !process.env.TRAJECTORIA_OWNER_KEY) {
+    const { TRAJECTORIA_OWNER_KEY: serverSecret, TRAJECTORIA_ACCESS_CODE: code } = process.env;
+    if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY || !serverSecret || !code) {
       return problem('Облачное хранилище ещё не настроено.', 503);
     }
 
-    const access = workspaceAccess(request.headers.get('Authorization') ?? '', process.env.TRAJECTORIA_OWNER_KEY);
+    const { searchParams, origin } = new URL(request.url);
+    const method = request.method;
+    if (method !== 'GET' && request.headers.get('Origin') && request.headers.get('Origin') !== origin) {
+      return problem('Откройте «Траекторию», чтобы сохранить изменения.', 403);
+    }
+    if (method === 'POST' && searchParams.has('login')) {
+      try {
+        if (Number(request.headers.get('Content-Length')) > 1024) return problem('Проверьте код доступа.', 400);
+        const { code: candidate } = await request.json();
+        if (!validAccessCode(candidate, code)) return problem('Проверьте код доступа.', 403);
+        const response = reply({ authenticated: true });
+        response.headers.set('Set-Cookie', sessionCookie(serverSecret, code));
+        return response;
+      } catch {
+        return problem('Введите код доступа.', 400);
+      }
+    }
+    if (!hasCloudSession(request, serverSecret, code)) {
+      return reply({ message: 'Введите код доступа.', code: 'access_required' }, 401);
+    }
+    if (method === 'GET' && searchParams.has('session')) return reply({ authenticated: true });
+    const access = workspaceAccess(request.headers.get('Authorization') ?? '', serverSecret);
     if (!access) return problem('Откройте пространство в браузере или перейдите по ссылке.', 401);
     const { owner } = access;
-    const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
-    const method = request.method;
     const db = database();
     try {
       if (!id && !owner) return problem('Откройте пространство по ссылке.', 401);
@@ -65,7 +87,7 @@ export default {
         if (typeof draftId !== 'string' || !uuid.test(draftId) ||
           !(source instanceof Blob) || !source.size || source.size > limits.file ||
           typeof name !== 'string' || name.length > 255 || !/\.(csv|tsv)$/i.test(name) ||
-          !Number.isSafeInteger(count) || count < 2 || !matchSnapshot(snapshot, count)) {
+          !Number.isSafeInteger(count) || count < 1 || !matchSnapshot(snapshot, count)) {
           return problem('Проверьте размер файла и настройки графиков.', 400);
         }
         const bytes = Buffer.from(await source.arrayBuffer());
@@ -117,10 +139,15 @@ export default {
         const [row] = await db(filter + '&select=share_token', { method: 'PATCH', body: { share_token: newToken() } });
         return row ? reply({ shareToken: row.share_token }) : problem('Пространство не найдено.', 404);
       }
+      if (method === 'DELETE' && owner) {
+        const [row] = await db(filter + '&select=id', { method: 'DELETE' });
+        return row ? reply({ deleted: true }) : problem('Пространство не найдено.', 404);
+      }
       return problem('Это действие недоступно.', 405);
     } catch (error) {
       if (error instanceof SyntaxError) return problem('Некорректный запрос.', 400);
       if (error.status === 507) return problem('Облачное хранилище заполнено.', 507);
+      if (error.status === 429) return problem('Лимит места для этого браузера исчерпан. Удалите ненужные файлы в «Моих пространствах».', 429);
       return problem('Облачное хранилище недоступно. Попробуйте ещё раз.', 502);
     }
   },

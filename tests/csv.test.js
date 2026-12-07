@@ -37,3 +37,10 @@ test('recognizes ISO timestamps, retaining their raw string and timezone', () =>
   assert.equal(axisValue(data.rows[1][0], 'date') - axisValue(data.rows[0][0], 'date'), 1000);
   assert.equal(data.rows[0][0], '2026-10-12 08:15:00+08:00');
 });
+
+test('accepts a single numeric column and preserves quoted values across chunks', () => {
+  const data = parseCsv('speed\n10\n12');
+  assert.deepEqual(initialPlot(data, 1).ys, [0]);
+  const note = 'a'.repeat(300_000) + '\n,b';
+  assert.deepEqual(parseCsv('speed,note\n10,"' + note + '"\n12,b').rows, [['10', note], ['12', 'b']]);
+});

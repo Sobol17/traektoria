@@ -46,3 +46,16 @@ test('stacked charts keep independent options, original gaps, and separate Y axe
   assert.equal(model.option.series[0].data[3][1], null);
   assert.equal(buildPlotModel(dataset, second, theme).option.series[0].type, 'pie');
 });
+
+test('keeps large line charts bounded while retaining their first-series peaks and gaps', () => {
+  const data = parseCsv('x,y\n' + Array.from({ length: 10_000 }, (_, i) =>
+    i + ',' + (i === 3 ? 100 : i === 4 ? '' : 1)).join('\n'));
+  const model = buildPlotModel(data, initialPlot(data, 1), theme);
+  const points = model.option.series[0].data;
+  assert.ok(points.length <= 5000);
+  assert.deepEqual(points[0], [0, 1, 0]);
+  assert.deepEqual(points.at(-1), [9999, 1, 9999]);
+  assert.deepEqual(points.find(point => point[2] === 3), [3, 100, 3]);
+  assert.deepEqual(points.find(point => point[2] === 4), [4, null, 4]);
+  assert.match(model.caption, /выборка/);
+});

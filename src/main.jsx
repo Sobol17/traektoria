@@ -4,7 +4,8 @@ import {
   ArrowLeftRight, Axis3D, Check, CircleHelp, FileSpreadsheet, Layers2, LockKeyhole, Share2, Upload, X,
 } from 'lucide-react';
 import CloudDialog from './CloudDialog.jsx';
-import { cloudRequest, copyWorkspaceLink, downloadSource, linkToSharedWorkspace, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
+import { cloudRequest, copyWorkspaceLink, downloadSource, linkToSharedWorkspace, requestAccess, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
+import { maxSourceSize } from './csv.js';
 import { initialWorkspace, validWorkspace } from './workspaceState.js';
 import './style.css';
 
@@ -78,6 +79,7 @@ function App() {
   const [snapshot, setSnapshot] = useState(null);
   const [cloud, setCloud] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const [accessAction, setAccessAction] = useState(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -89,15 +91,21 @@ function App() {
   const input = useRef(null);
   const shareButton = useRef(null);
   const draftId = useRef(null);
-  const worker = useRef(null);
+  const importRequest = useRef(null);
+  const shareRequest = useRef(null);
   const autosave = useWorkspaceAutosave(cloud, snapshot);
 
-  useEffect(() => () => worker.current?.terminate(), []);
+  useEffect(() => () => {
+    importRequest.current?.abort();
+    shareRequest.current?.abort();
+  }, []);
   useEffect(() => {
     if (!route) return;
     const controller = new AbortController();
     restore(route.key, controller.signal).catch(error => {
-      if (!controller.signal.aborted) setError(error.message);
+      if (controller.signal.aborted) return;
+      if (error.code === 'access_required') askAccess('restore');
+      else setError(error.message);
     });
     return () => controller.abort();
   }, []);
@@ -107,20 +115,28 @@ function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  function parse(file) {
-    worker.current?.terminate();
+  function parse(file, signal) {
+    signal.throwIfAborted();
+    if (file.size > maxSourceSize) throw new Error('Размер файла превышает 128 МиБ.');
     const parser = new Worker(new URL('./import.worker.js', import.meta.url), { type: 'module' });
-    worker.current = parser;
     return new Promise((resolve, reject) => {
-      function finish(message) {
-        if (worker.current !== parser) return;
+      function stop() {
         parser.terminate();
-        worker.current = null;
+        signal.removeEventListener('abort', abort);
+      }
+      function abort() {
+        stop();
+        reject(signal.reason);
+      }
+      function finish(message) {
+        stop();
         if (message.error) reject(new Error(message.error));
         else resolve(message.data);
       }
+      signal.addEventListener('abort', abort, { once: true });
       parser.onmessage = event => finish(event.data);
       parser.onerror = () => finish({ error: 'Не удалось прочитать файл. Попробуйте выбрать его ещё раз.' });
+      parser.onmessageerror = parser.onerror;
       parser.postMessage(file);
     });
   }
@@ -143,13 +159,17 @@ function App() {
       return;
     }
     setBusy(true);
+    importRequest.current?.abort();
+    const controller = new AbortController();
+    importRequest.current = controller;
     try {
-      const data = await parse(file);
+      const data = await parse(file, controller.signal);
+      controller.signal.throwIfAborted();
       showFile(file, data, initialWorkspace(data));
     } catch (error) {
-      setError(error.message);
+      if (!controller.signal.aborted) setError(error.message);
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
@@ -159,8 +179,8 @@ function App() {
     try {
       const info = await cloudRequest(key, { id: route.id, signal });
       const file = await downloadSource(key, info, signal);
-      const data = await parse(file);
-      if (signal?.aborted) return;
+      const data = await parse(file, signal);
+      signal.throwIfAborted();
       if (!validWorkspace(info.snapshot, data.columns.length)) throw new Error('Сохранённые настройки графиков повреждены.');
       showFile(file, data, info.snapshot);
       setCloud({ ...info, key, owner: route.owner });
@@ -170,15 +190,16 @@ function App() {
     }
   }
 
-  async function createShareLink() {
+  async function createShareLink(signal) {
     draftId.current ??= crypto.randomUUID();
-    const info = await uploadWorkspace(draftId.current, file, data.columns.length, snapshot);
+    const info = await uploadWorkspace(draftId.current, file, data.columns.length, snapshot, signal);
     if (!info.created) {
       const { revision } = await cloudRequest(null, {
-        id: info.id, method: 'PATCH', body: JSON.stringify({ snapshot, revision: info.revision }),
+        id: info.id, method: 'PATCH', body: JSON.stringify({ snapshot, revision: info.revision }), signal,
       });
       info.revision = revision;
     }
+    signal.throwIfAborted();
     history.replaceState(null, '', '?workspace=' + info.id);
     setCloud({ ...info, owner: true, snapshot });
     return linkToSharedWorkspace(info);
@@ -190,27 +211,70 @@ function App() {
     if (dialog) requestAnimationFrame(() => shareButton.current?.focus({ preventScroll: true }));
   }
 
-  async function share() {
+  function askAccess(action) {
+    setAccessAction(action);
+    setDialog('access');
+  }
+
+  async function share(code) {
+    if (shareRequest.current) return;
+    const controller = new AbortController();
+    shareRequest.current = controller;
+    const { signal } = controller;
     setSharing(true);
     setShareError('');
     setToast(null);
+    let authenticated = false;
     try {
-      const { link, copied } = await copyWorkspaceLink(cloud ? linkToSharedWorkspace(cloud) : createShareLink());
+      const linkRequest = cloud ? linkToSharedWorkspace(cloud)
+        : (code ? requestAccess(code, signal) : cloudRequest(null, { action: 'session', signal }))
+          .then(() => {
+            authenticated = true;
+            return createShareLink(signal);
+          });
+      const { link, copied } = await copyWorkspaceLink(linkRequest);
+      signal.throwIfAborted();
       if (copied) showCopied();
       else {
         setFallbackLink(link);
         setDialog('copy');
       }
     } catch (error) {
-      setShareError(error.message);
+      if (signal.aborted) return;
+      if (code && !authenticated) throw error;
+      if (error.code === 'access_required') askAccess('share');
+      else {
+        if (code) setDialog(null);
+        setShareError(error.message);
+      }
     } finally {
-      setSharing(false);
+      shareRequest.current = null;
+      if (!signal.aborted) setSharing(false);
     }
   }
 
-  async function rotateLink(id) {
-    const { shareToken } = await cloudRequest(null, { id, method: 'POST', action: 'rotate' });
+  async function submitAccess(code, signal) {
+    if (accessAction === 'share') return share(code);
+    await requestAccess(code, signal);
+    signal.throwIfAborted();
+    if (accessAction === 'restore') return restore(route.key, signal);
+    if (accessAction === 'autosave') autosave.retry();
+    setDialog(accessAction === 'library' ? 'library' : null);
+  }
+
+  async function rotateLink(id, signal) {
+    const { shareToken } = await cloudRequest(null, { id, method: 'POST', action: 'rotate', signal });
+    signal.throwIfAborted();
     setCloud(current => current?.id === id ? { ...current, shareToken } : current);
+  }
+
+  async function deleteCloudWorkspace(id, signal) {
+    await cloudRequest(null, { id, method: 'DELETE', signal });
+    signal.throwIfAborted();
+    if (cloud?.id === id) {
+      autosave.leave();
+      location.assign(location.pathname);
+    }
   }
 
   return <>
@@ -262,7 +326,8 @@ function App() {
           autosave.dirty ? 'Сохраняем изменения…' : 'Изменения сохранены онлайн'}</span>
         {autosave.failure && (autosave.failure.status === 409
           ? <button className="secondary" onClick={autosave.loadLatest}>Загрузить общую версию вместо моих правок</button>
-          : <button className="secondary" onClick={autosave.retry}>Повторить сохранение</button>)}
+          : <button className="secondary" onClick={() => autosave.failure.code === 'access_required'
+            ? askAccess('autosave') : autosave.retry()}>Повторить сохранение</button>)}
       </div>}
       <input ref={input} hidden type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" onChange={e => { if (e.target.files[0]) read(e.target.files[0]); e.target.value = ''; }}/>
       {data && error && <p role="alert" className="error">{error}</p>}
@@ -272,13 +337,17 @@ function App() {
         <h1>Общее пространство</h1>
         {error && <p className="error" role="alert">{error}</p>}
         {busy && <p role="status">Открываем пространство…</p>}
-        {!busy && <a className="secondary" href={location.pathname}>На главную</a>}
+        {!busy && <div className="cloud-actions">
+          {accessAction === 'restore' && !error && <button className="primary" onClick={() => askAccess('restore')}>Ввести код</button>}
+          <a className="secondary" href={location.pathname}>На главную</a>
+        </div>}
       </section> : <Landing busy={busy} error={error} open={() => input.current.click()} onFile={read}/>}
       <span className="sr-only" role="status">{busy ? 'Читаем файл' : data ? 'Открыт файл ' + file.name : ''}</span>
     </main>
     {help && <Help onClose={() => setHelp(false)}/>}
     {dialog && <CloudDialog key={dialog} mode={dialog} link={fallbackLink} onClose={() => setDialog(null)}
-      onRotate={rotateLink} onCopy={showCopied}/>}
+      onRotate={rotateLink} onDelete={deleteCloudWorkspace} onCopy={showCopied} onAccess={submitAccess}
+      onAccessRequired={() => askAccess('library')}/>}
     <div className="share-toast" role="status" aria-atomic="true">
       {toast && <span><Check size={17} aria-hidden="true" />{toast.message}</span>}
     </div>

@@ -109,33 +109,84 @@ function tooltipText(lines) {
   return box;
 }
 
+function plotRows(rows, limit, peakField) {
+  if (rows.length <= limit) return rows.map((_, index) => index);
+  if (peakField === undefined || limit < 5) {
+    return Array.from({ length: limit }, (_, index) => Math.round(index * (rows.length - 1) / (limit - 1)));
+  }
+  // Retain the first series' extremes and a gap in each interval, in file order.
+  const intervals = Math.floor((limit - 2) / 3);
+  const indices = [0];
+  for (let bin = 0; bin < intervals; bin++) {
+    const start = 1 + Math.floor(bin * (rows.length - 2) / intervals);
+    const end = 1 + Math.floor((bin + 1) * (rows.length - 2) / intervals);
+    let min = Infinity;
+    let max = -Infinity;
+    let low;
+    let high;
+    let gap;
+    for (let index = start; index < end; index++) {
+      const value = numberOf(rows[index][peakField]);
+      if (value === null) {
+        gap ??= index;
+      } else {
+        if (value < min) { min = value; low = index; }
+        if (value > max) { max = value; high = index; }
+      }
+    }
+    indices.push(...[...new Set([low, high, gap])].filter(Number.isInteger).sort((a, b) => a - b));
+  }
+  indices.push(rows.length - 1);
+  return indices;
+}
+
 function xyModel(data, plot, theme) {
   const x = data.columns[plot.x];
-  const xs = data.rows.map(row => axisValue(row[x.index], x.kind));
-  const categories = x.kind === 'text' ? [...new Set(xs.filter(value => value !== null))] : [];
-  const positions = new Map(categories.map((value, i) => [value, i]));
   const isBubble = plot.type === 'bubble';
   const fields = isBubble ? [plot.bubbleY] : plot.ys;
   if (!fields.length) return { empty: 'Выберите хотя бы один столбец для оси Y.' };
+  const limit = Math.min(5000, Math.max(2, Math.floor(15000 / fields.length)));
+  const indices = plotRows(data.rows, limit, plot.type === 'line' ? fields[0] : undefined);
+  const xs = indices.map(index => axisValue(data.rows[index][x.index], x.kind));
+  const categories = x.kind === 'text' ? [...new Set(xs.filter(value => value !== null))] : [];
+  const positions = new Map(categories.map((value, i) => [value, i]));
   const separate = fields.length > 1 && fields.includes(plot.right);
   let hasPairs = false;
   const series = fields.map((index, i) => {
     const points = [];
     let maxSize = 0;
-    for (let r = 0; r < data.rows.length; r++) {
+    function addPoint(r, xv) {
       const row = data.rows[r];
-      const xv = xs[r];
       const yv = numberOf(row[index]);
       const point = [x.kind === 'text' ? positions.get(xv) ?? null : xv, xv === null ? null : yv, r];
       if (isBubble) {
         const size = numberOf(row[plot.size]);
-        if (xv === null || yv === null || !(size > 0)) continue;
+        if (xv === null || yv === null || !(size > 0)) return false;
         point.push(size);
         maxSize = Math.max(maxSize, size);
       }
-      if (xv !== null && yv !== null) hasPairs = true;
       points.push(point);
+      return xv !== null && yv !== null;
     }
+    let visible = false;
+    indices.forEach((row, sample) => {
+      if (addPoint(row, xs[sample])) visible = true;
+    });
+    // A sparse signal may have no matches in the shared selection.
+    if (!visible && indices.length < data.rows.length) {
+      const row = data.rows.findIndex(row => numberOf(row[index]) !== null &&
+        axisValue(row[x.index], x.kind) !== null && (!isBubble || numberOf(row[plot.size]) > 0));
+      if (row !== -1) {
+        const xv = axisValue(data.rows[row][x.index], x.kind);
+        if (x.kind === 'text' && !positions.has(xv)) {
+          positions.set(xv, categories.length);
+          categories.push(xv);
+        }
+        visible = addPoint(row, xv);
+        points.sort((a, b) => a[2] - b[2]);
+      }
+    }
+    hasPairs ||= visible;
     return {
       id: String(index), name: data.columns[index].label,
       type: isBubble ? 'scatter' : plot.type, data: points,
@@ -160,7 +211,8 @@ function xyModel(data, plot, theme) {
   const xType = { date: 'time', text: 'category' }[x.kind] ?? 'value';
   const formatX = { clock: clockLabel, number }[x.kind];
   return {
-    caption: 'Ось X · ' + x.label + (isBubble ? ' · Площадь пузырька · ' + data.columns[plot.size].label : ''),
+    caption: 'Ось X · ' + x.label + (isBubble ? ' · Площадь пузырька · ' + data.columns[plot.size].label : '') +
+      (indices.length < data.rows.length ? ' · Показана выборка из ' + number(data.rows.length) + ' строк' : ''),
     legend: fields.map((index, i) => ({
       label: data.columns[index].label + (separate && plot.right === index ? ' (справа)' : ''),
       color: theme.colors[i % theme.colors.length], style: lineStyles[i % lineStyles.length],

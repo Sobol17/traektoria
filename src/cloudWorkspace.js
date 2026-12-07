@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { maxSourceSize } from './csv.js';
+import { workspaceContentChanged } from './workspaceState.js';
 
 const api = '/api/workspaces';
 const browserKeyName = 'traektoria.browser';
 const maxCompressedSize = 3_900_000;
-const maxSourceSize = 128 * 1024 * 1024;
 const sourceSizeError = 'Размер исходного CSV для общего пространства превышает 128 МиБ.';
 let browserKey;
 
@@ -67,14 +68,20 @@ export async function cloudRequest(key, { id, action, method = 'GET', body, sign
     const content = await response.json().catch(() => null);
     const error = new Error(content?.message ?? 'Не удалось связаться с облачным хранилищем.');
     error.status = response.status;
+    error.code = content?.code;
     throw error;
   }
   return action === 'file' ? response : response.json();
 }
 
-export async function uploadWorkspace(id, file, columnCount, snapshot) {
+export function requestAccess(code, signal) {
+  return cloudRequest(null, { action: 'login', method: 'POST', body: JSON.stringify({ code }), signal });
+}
+
+export async function uploadWorkspace(id, file, columnCount, snapshot, signal) {
   if (file.size > maxSourceSize) throw new Error(sourceSizeError);
-  const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'), { signal })).blob();
+  signal?.throwIfAborted();
   if (compressed.size > maxCompressedSize) {
     throw new Error('Файл после сжатия превышает 3,9 МБ. Для облачного сохранения выберите файл меньшего размера.');
   }
@@ -84,7 +91,7 @@ export async function uploadWorkspace(id, file, columnCount, snapshot) {
   form.set('source', compressed, 'source.gz');
   form.set('columns', String(columnCount));
   form.set('snapshot', JSON.stringify(snapshot));
-  return cloudRequest(null, { method: 'POST', body: form });
+  return cloudRequest(null, { method: 'POST', body: form, signal });
 }
 
 export async function downloadSource(key, info, signal) {
@@ -109,7 +116,7 @@ export function useWorkspaceAutosave(connection, snapshot) {
   const request = useRef(null);
   const allowUnload = useRef(false);
   const session = result?.id === connection?.id ? result : connection;
-  const dirty = Boolean(session && snapshot !== session.snapshot);
+  const dirty = Boolean(session && snapshot && workspaceContentChanged(session.snapshot, snapshot));
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -145,9 +152,12 @@ export function useWorkspaceAutosave(connection, snapshot) {
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [dirty]);
 
-  function loadLatest() {
+  function leave() {
     allowUnload.current = true;
-    location.reload();
   }
-  return { dirty, failure, retry: () => setFailure(null), loadLatest };
+  return {
+    dirty, failure, retry: () => setFailure(null),
+    loadLatest: () => { leave(); location.reload(); },
+    leave,
+  };
 }

@@ -95,7 +95,7 @@ export default function Workspace({ data, snapshot, setSnapshot }) {
     editSpace(s => {
       const index = s.charts.findIndex(c => c.plot.id === id);
       const remaining = s.charts.filter(c => c.plot.id !== id);
-      return { ...s, charts: remaining, selected: s.selected === id ? remaining[Math.max(0, index - 1)].plot.id : s.selected };
+      return { ...s, charts: remaining, selected: s.selected === id ? remaining[Math.max(0, index - 1)]?.plot.id ?? null : s.selected };
     });
   }
   function navigateTabs(event) {
@@ -121,7 +121,7 @@ export default function Workspace({ data, snapshot, setSnapshot }) {
     <Preview data={data}/>
   </div>;
   const multiple = space.charts.length > 1;
-  const settings = <PlotSettings key={active + '-' + selected.plot.id} data={data} chart={selected} charts={space.charts}
+  const settings = selected && <PlotSettings key={active + '-' + selected.plot.id} data={data} chart={selected} charts={space.charts}
     onSelect={id => selectPlot(id, true)}
     update={change => editSelected(c => ({ ...c, plot: { ...c.plot, ...change } }))}
     updateDisplay={change => editSelected(c => ({ ...c, ...change }))}/>;
@@ -138,7 +138,7 @@ export default function Workspace({ data, snapshot, setSnapshot }) {
       <button className="new-space" onClick={addSpace}><Plus size={16} />Новое пространство</button>
       <button className="delete-space" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />Удалить пространство</button>
     </div>
-    <div key={active} id="space-board" role="tabpanel" aria-labelledby={'space-tab-' + active} className="workspace">
+    <div key={active} id="space-board" role="tabpanel" aria-labelledby={'space-tab-' + active} className={selected ? 'workspace' : 'plot-stack'}>
       <div className="plot-stack">
         {space.charts.map(chart => {
           const { plot } = chart;
@@ -147,12 +147,12 @@ export default function Workspace({ data, snapshot, setSnapshot }) {
           return <article key={plot.id} className={'panel chart-card' + (multiple && editing ? ' is-editing' : '')} aria-labelledby={titleId}>
               <Suspense fallback={<p className="plot-empty">Открываем график…</p>}>
                 <Chart data={data} plot={plot} title={chartTitle(chart)} titleId={titleId} number={multiple}
-                  showLegend={chart.showLegend} showGrid={chart.showGrid} actions={(multiple || compact) && <>
-                  <button className="edit-plot" aria-controls="plot-settings" aria-pressed={editing} aria-label={'Настроить график ' + plot.id}
+                  showLegend={chart.showLegend} showGrid={chart.showGrid} actions={<>
+                  {(multiple || compact) && <button className="edit-plot" aria-controls="plot-settings" aria-pressed={editing} aria-label={'Настроить график ' + plot.id}
                     onClick={() => selectPlot(plot.id)}>
                     {editing && multiple ? <><Check size={16} aria-hidden="true" />Редактируется</> : <><SlidersHorizontal size={16} aria-hidden="true" />Настроить</>}
-                  </button>
-                  {multiple && <button className="icon-btn" title="Удалить график" aria-label={'Удалить график ' + plot.id} onClick={() => removePlot(plot.id)}><X size={16}/></button>}
+                  </button>}
+                  <button className="icon-btn" title="Удалить график" aria-label={'Удалить график ' + plot.id} onClick={() => removePlot(plot.id)}><X size={16}/></button>
                   </>}/>
               </Suspense>
               {compact && editing && settings}

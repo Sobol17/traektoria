@@ -1,5 +1,9 @@
 import Papa from 'papaparse';
 
+export const maxSourceSize = 128 * 1024 * 1024;
+const maxColumns = 1024;
+const maxRows = 750_000;
+const maxCells = 6_000_000;
 const numericPattern = /^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
 const clockPattern = /^([01]?\d|2[0-3]):([0-5]\d):([0-5]\d)(?:[.,](\d+))?$/;
 const isoPattern = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
@@ -49,17 +53,39 @@ function classify(rows, index) {
 }
 
 export function parseCsv(text) {
-  const result = Papa.parse(text.replace(/^\uFEFF/, ''), {
+  let header;
+  const rows = [];
+  let problem;
+  Papa.parse(text.replace(/^\uFEFF/, ''), {
     skipEmptyLines: true,
     delimitersToGuess: [',', ';', '\t'],
+    chunkSize: 256 * 1024,
+    chunk(result, parser) {
+      if (result.errors.some(issue => issue.code !== 'UndetectableDelimiter')) {
+        problem = 'Проверьте кавычки и разделители в CSV.';
+        parser.abort();
+        return;
+      }
+      for (const row of result.data) {
+        if (!header) {
+          header = row;
+          if (header.length > maxColumns) problem = 'В CSV поддерживается до 1 024 столбцов.';
+        } else if (row.length > header.length) {
+          problem = 'В записи ' + (rows.length + 1) + ' больше полей, чем в заголовке. Проверьте разделители.';
+        } else if (rows.length >= maxRows || (rows.length + 1) * header.length > maxCells) {
+          problem = 'Таблица слишком велика для просмотра. Поддерживается до 750 000 строк и 6 000 000 ячеек.';
+        } else {
+          rows.push(row);
+        }
+        if (problem) {
+          parser.abort();
+          return;
+        }
+      }
+    },
   });
-  const error = result.errors.find(issue => issue.code !== 'UndetectableDelimiter');
-  if (error) throw new Error('Проверьте кавычки и разделители в CSV.');
-  const [header, ...rows] = result.data;
-  if (!header || header.length < 2) throw new Error('Нужны хотя бы два столбца. Используйте запятую, точку с запятой или табуляцию.');
+  if (problem) throw new Error(problem);
   if (!rows.length) throw new Error('В файле есть заголовки, но нет строк с данными.');
-  const extra = rows.findIndex(row => row.length > header.length);
-  if (extra >= 0) throw new Error('В записи ' + (extra + 1) + ' больше полей, чем в заголовке. Проверьте разделители.');
   const columns = header.map((name, index) => {
     const label = name.trim() || 'Столбец ' + (index + 1);
     const duplicate = header.some((other, i) => i !== index && other.trim() === label);

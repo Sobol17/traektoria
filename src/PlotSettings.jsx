@@ -1,18 +1,15 @@
 import React from 'react';
 import FieldSelect from './FieldSelect.jsx';
 import { Bubbles, ChartColumn, ChartLine, ChartNoAxesColumn, ChartPie, ChartScatter, Check, SlidersHorizontal } from 'lucide-react';
+import { histogramBinCounts, plotTypes } from './plotOptions.js';
 
-export const chartTypes = {
-  line: ['Линии', 'Линейный график', ChartLine],
-  scatter: ['Точки', 'Точечный график', ChartScatter],
-  bar: ['Столбцы', 'Столбчатый график', ChartColumn],
-  pie: ['Круговая', 'Круговая диаграмма', ChartPie],
-  histogram: ['Гистограмма', 'Гистограмма', ChartNoAxesColumn],
-  bubble: ['Пузырьки', 'Пузырьковая диаграмма', Bubbles],
+const typeIcons = {
+  line: ChartLine, scatter: ChartScatter, bar: ChartColumn,
+  pie: ChartPie, histogram: ChartNoAxesColumn, bubble: Bubbles,
 };
 
 export function chartTitle(chart) {
-  return chart.title.trim() || chartTypes[chart.plot.type][1];
+  return chart.title.trim() || plotTypes[chart.plot.type][1];
 }
 
 function DisplayCheckbox({ label, checked, onChange }) {
@@ -43,15 +40,17 @@ export default function PlotSettings({ data, chart, charts, onSelect, update, up
     </div>
     <div className="setting-body">
       <label className="field-label">Название графика
-        <input className="chart-name" type="text" value={chart.title} placeholder={chartTypes[plot.type][1]}
+        <input className="chart-name" type="text" value={chart.title} placeholder={plotTypes[plot.type][1]}
           onChange={event => updateDisplay({ title: event.target.value })} />
       </label>
       <fieldset><legend>Вид визуализации</legend>
         <div className="type-options">
-          {Object.entries(chartTypes).map(([id, [label, , Icon]]) =>
-            <button key={id} aria-pressed={plot.type === id} onClick={() => update({ type: id })}>
+          {Object.entries(plotTypes).map(([id, [label]]) => {
+            const Icon = typeIcons[id];
+            return <button key={id} aria-pressed={plot.type === id} onClick={() => update({ type: id })}>
               <Icon size={17} />{label}
-            </button>)}
+            </button>;
+          })}
         </div>
       </fieldset>
       {(multi || plot.type === 'bubble') && picker('Ось X', 'x', fields)}
@@ -76,7 +75,7 @@ export default function PlotSettings({ data, chart, charts, onSelect, update, up
       {plot.type === 'histogram' && <>
         {picker('Числовой столбец', 'distribution', numbers)}
         <FieldSelect label="Число интервалов" searchable={false} value={plot.bins}
-          options={[0, 5, 10, 20, 40].map(n => ({ value: n, label: n ? String(n) : 'Автоматически' }))}
+          options={histogramBinCounts.map(n => ({ value: n, label: n ? String(n) : 'Автоматически' }))}
           onChange={bins => update({ bins })} />
         <p className="field-hint">Высота столбца показывает, сколько строк попало в интервал.</p>
       </>}
