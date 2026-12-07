@@ -1,10 +1,10 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, Axis3D, CircleHelp, CloudUpload, FileSpreadsheet, Layers2, LockKeyhole, Share2, Upload, X,
+  ArrowLeftRight, Axis3D, Check, CircleHelp, FileSpreadsheet, Layers2, LockKeyhole, Share2, Upload, X,
 } from 'lucide-react';
 import CloudDialog from './CloudDialog.jsx';
-import { cloudRequest, downloadSource, rememberOwnerKey, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
+import { cloudRequest, copyWorkspaceLink, downloadSource, linkToSharedWorkspace, savedOwnerKey, uploadWorkspace, useWorkspaceAutosave, workspaceRoute } from './cloudWorkspace.js';
 import { initialWorkspace, validWorkspace } from './workspaceState.js';
 import './style.css';
 
@@ -81,21 +81,31 @@ function App() {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [sharing, setSharing] = useState(false);
+  const [shareError, setShareError] = useState('');
+  const [fallbackLink, setFallbackLink] = useState('');
+  const [toast, setToast] = useState(null);
   const [help, setHelp] = useState(false);
   const input = useRef(null);
+  const shareButton = useRef(null);
   const draftId = useRef(null);
   const worker = useRef(null);
   const autosave = useWorkspaceAutosave(cloud, snapshot);
 
   useEffect(() => () => worker.current?.terminate(), []);
   useEffect(() => {
-    if (!route?.key) return;
+    if (!route) return;
     const controller = new AbortController();
     restore(route.key, controller.signal).catch(error => {
-      if (!controller.signal.aborted) setError(error.message);
+      if (!controller.signal.aborted && !(route.owner && error.status === 401)) setError(error.message);
     });
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   function parse(file) {
     worker.current?.terminate();
@@ -120,11 +130,13 @@ function App() {
     setFile(file);
     draftId.current = null;
     setSnapshot(snapshot);
+    setShareError('');
+    setToast(null);
     setRevision(n => n + 1);
   }
 
   async function read(file) {
-    if (busy) return;
+    if (busy || sharing) return;
     setError('');
     if (!/\.(csv|tsv)$/i.test(file.name)) {
       setError('Выберите файл с расширением .csv или .tsv.');
@@ -152,26 +164,55 @@ function App() {
       if (!validWorkspace(info.snapshot, data.columns.length)) throw new Error('Сохранённые настройки графиков повреждены.');
       showFile(file, data, info.snapshot);
       setCloud({ ...info, key, owner: route.owner });
-      if (route.owner) rememberOwnerKey(key);
       setDialog(null);
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
   }
 
-  async function saveOnline(key) {
+  async function createShareLink(key) {
     draftId.current ??= crypto.randomUUID();
     const info = await uploadWorkspace(key, draftId.current, file, data.columns.length, snapshot);
-    rememberOwnerKey(key);
+    if (!info.created) {
+      const { revision } = await cloudRequest(key, {
+        id: info.id, method: 'PATCH', body: JSON.stringify({ snapshot, revision: info.revision }),
+      });
+      info.revision = revision;
+    }
     history.replaceState(null, '', '?workspace=' + info.id);
-    const saved = info.created;
-    setCloud({ ...info, key, owner: true, snapshot: saved ? snapshot : info.snapshot });
-    setDialog(saved ? 'share' : null);
+    setCloud({ ...info, key, owner: true, snapshot });
+    return linkToSharedWorkspace(info);
   }
 
-  async function rotateLink() {
-    const { shareToken } = await cloudRequest(cloud.key, { id: cloud.id, method: 'POST', action: 'rotate' });
-    setCloud(current => ({ ...current, shareToken }));
+  function showCopied() {
+    setDialog(null);
+    setToast({ message: 'Ссылка скопирована' });
+    if (dialog) requestAnimationFrame(() => shareButton.current?.focus({ preventScroll: true }));
+  }
+
+  async function share(key) {
+    setSharing(true);
+    setShareError('');
+    setToast(null);
+    try {
+      const { link, copied } = await copyWorkspaceLink(cloud ? linkToSharedWorkspace(cloud) : createShareLink(key ?? savedOwnerKey()));
+      if (copied) showCopied();
+      else {
+        setFallbackLink(link);
+        setDialog('copy');
+      }
+    } catch (error) {
+      if (key !== undefined) throw error;
+      if (error.status === 401) setDialog('authorize');
+      else setShareError(error.message);
+    } finally {
+      setSharing(false);
+    }
+  }
+
+  async function rotateLink(id, key) {
+    const { shareToken } = await cloudRequest(key, { id, method: 'POST', action: 'rotate' });
+    setCloud(current => current?.id === id ? { ...current, shareToken } : current);
   }
 
   return <>
@@ -187,7 +228,7 @@ function App() {
           <span className="product">Онлайн-лаборатория телеметрии</span>
         </div>
         <div className="cloud-actions">
-          {!route && !cloud && <button className="help-btn" onClick={() => setDialog('library')}>Мои пространства</button>}
+          {(!route || route.owner) && <button className="help-btn" onClick={() => setDialog('library')}>Мои пространства</button>}
           <button className="help-btn" onClick={() => setHelp(true)}>
             <CircleHelp size={17} />Справка
           </button>
@@ -206,15 +247,18 @@ function App() {
             </p>
           </div>
           <div className="cloud-actions">
-            {cloud?.owner && <button className="primary" disabled={autosave.dirty} onClick={() => setDialog('share')}><Share2 size={16}/>Поделиться</button>}
-            {!cloud && <button className="primary" onClick={() => setDialog('save')}><CloudUpload size={16}/>Сохранить онлайн</button>}
+            {(!cloud || cloud.owner) && <button ref={shareButton} className="primary"
+              disabled={busy || sharing || autosave.dirty} onClick={() => share()}>
+              <Share2 size={16} aria-hidden="true" />{sharing ? 'Готовим ссылку…' : 'Поделиться'}
+            </button>}
             {cloud ? <a className="secondary" href={location.pathname}>Новый файл</a> :
-              <button className="secondary" disabled={busy} onClick={() => input.current.click()}>
+              <button className="secondary" disabled={busy || sharing} onClick={() => input.current.click()}>
                 <ArrowLeftRight size={16} />{busy ? 'Читаем файл…' : 'Сменить файл'}
               </button>}
           </div>
         </div>
       )}
+      {shareError && <p className="error" role="alert">{shareError}</p>}
       {cloud && <div className="cloud-state">
         <span role="status">{autosave.failure ? autosave.failure.message :
           autosave.dirty ? 'Сохраняем изменения…' : 'Изменения сохранены онлайн'}</span>
@@ -236,8 +280,11 @@ function App() {
       <span className="sr-only" role="status">{busy ? 'Читаем файл' : data ? 'Открыт файл ' + file.name : ''}</span>
     </main>
     {help && <Help onClose={() => setHelp(false)}/>}
-    {dialog && <CloudDialog key={dialog} mode={dialog} info={cloud} onClose={() => setDialog(null)}
-      onSave={saveOnline} onRestore={restore} onRotate={rotateLink}/>}
+    {dialog && <CloudDialog key={dialog} mode={dialog} link={fallbackLink} onClose={() => setDialog(null)}
+      onShare={share} onRestore={restore} onRotate={rotateLink} onCopy={showCopied}/>}
+    <div className="share-toast" role="status" aria-atomic="true">
+      {toast && <span><Check size={17} aria-hidden="true" />{toast.message}</span>}
+    </div>
   </>;
 }
 

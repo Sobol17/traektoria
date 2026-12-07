@@ -219,12 +219,24 @@ dialog::backdrop { background: rgb(38 34 29 / 32%); }
   margin: -12px 0 16px; color: var(--muted); font-size: .92rem;
 }
 .cloud-note { margin-top: 12px; color: var(--muted); font-size: .93rem; }
-.cloud-field, .cloud-field + .cloud-actions, .cloud-confirm, .cloud-library { margin-top: 16px; }
-.cloud-confirm { display: grid; gap: 8px; justify-items: start; }
+.cloud-field, .cloud-field + .cloud-actions, .cloud-library { margin-top: 16px; }
 .cloud-library { display: grid; gap: 6px; max-height: 55dvh; overflow-y: auto; }
+.cloud-library-item { border-block-end: 1px solid var(--line); padding-block: 4px 10px; }
+.cloud-library-item summary { width: fit-content; padding-block: 8px; font-size: .88rem; }
+.cloud-library-item details button { margin-top: 8px; }
 .cloud-library a { display: grid; color: var(--ink); padding: 8px 0; overflow-wrap: anywhere; }
 .cloud-library time { color: var(--muted); font-size: .85rem; }
 .app-bar .cloud-actions { justify-content: flex-end; gap: 2px; }
+.share-toast {
+  position: fixed; z-index: 20; pointer-events: none;
+  inset-inline: auto max(16px, env(safe-area-inset-right));
+  inset-block-end: max(20px, env(safe-area-inset-bottom));
+  max-width: calc(100vw - 32px);
+}
+.share-toast span {
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+  color: var(--panel); background: var(--primary); border-radius: var(--radius-control);
+}
 html:has(.fullscreen-chart[open]) { overflow: hidden; }
 .fullscreen-chart {
   position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh;

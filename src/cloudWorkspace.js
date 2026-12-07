@@ -18,14 +18,25 @@ export function savedOwnerKey() {
   try { return sessionStorage.getItem(keyName) ?? ''; } catch { return ''; }
 }
 
-export function rememberOwnerKey(key) {
-  try { sessionStorage.setItem(keyName, key); } catch { /* The current session can still save. */ }
-}
-
 export function linkToSharedWorkspace(info) {
   const url = new URL(location.pathname, location.origin);
   url.hash = 'share=' + info.id + '.' + info.shareToken;
   return url.href;
+}
+
+export async function copyWorkspaceLink(linkOrPromise) {
+  async function write() {
+    if (typeof linkOrPromise !== 'string' && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      const item = new ClipboardItem({ 'text/plain': linkOrPromise.then(link => new Blob([link], { type: 'text/plain' })) });
+      await navigator.clipboard.write([item]);
+    } else {
+      const link = typeof linkOrPromise === 'string' ? linkOrPromise : await linkOrPromise;
+      await navigator.clipboard.writeText(link);
+    }
+  }
+  const [link, copied] = await Promise.allSettled([linkOrPromise, write()]);
+  if (link.status === 'rejected') throw link.reason;
+  return { link: link.value, copied: copied.status === 'fulfilled' };
 }
 
 export async function cloudRequest(key, { id, action, method = 'GET', body, signal } = {}) {
@@ -34,7 +45,7 @@ export async function cloudRequest(key, { id, action, method = 'GET', body, sign
   const response = await fetch(api + '?' + query, {
     method, signal,
     headers: {
-      Authorization: 'Bearer ' + key,
+      ...(key ? { Authorization: 'Bearer ' + key } : {}),
       ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
     },
     body,

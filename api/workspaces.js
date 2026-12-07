@@ -1,12 +1,12 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { validWorkspace } from '../src/workspaceState.js';
+import { hasOwnerSession, ownerKeyMatches, ownerSessionCookie } from '../server/ownerSession.js';
 
 const table = '/rest/v1/trajectory_workspaces';
 const metadata = 'id,file_name,column_count,snapshot,revision,share_token';
 const limits = { file: 3_900_000, snapshot: 262_144 };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const tokenFormat = /^[\w-]{43}$/;
-const digest = value => createHash('sha256').update(value).digest();
 const newToken = () => randomBytes(32).toString('base64url');
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
 const reply = (value, status = 200) => Response.json(value, { status, headers });
@@ -49,13 +49,25 @@ export default {
 
     const authorization = request.headers.get('Authorization') ?? '';
     const secret = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-    const owner = timingSafeEqual(digest(secret), digest(process.env.TRAJECTORIA_OWNER_KEY));
-    const { searchParams } = new URL(request.url);
+    const ownerKey = process.env.TRAJECTORIA_OWNER_KEY;
+    const keyMatches = ownerKeyMatches(secret, ownerKey);
+    const session = !authorization && hasOwnerSession(request, ownerKey);
+    const owner = keyMatches || session;
+    const { searchParams, origin } = new URL(request.url);
     const id = searchParams.get('id');
     const method = request.method;
     const db = database();
+    if (session && method !== 'GET' && request.headers.get('Origin') !== origin) {
+      return problem('Откройте «Траекторию», чтобы сохранить изменения.', 403);
+    }
+    function authenticatedReply(value, status) {
+      const response = reply(value, status);
+      if (keyMatches) response.headers.set('Set-Cookie', ownerSessionCookie(ownerKey));
+      return response;
+    }
 
     try {
+      if (!id && !owner) return problem('Нужен ключ владельца.', 401);
       if (!id && method === 'POST' && owner) {
         const form = await request.formData();
         const source = form.get('source');
@@ -79,14 +91,14 @@ export default {
             source_gzip: '\\x' + bytes.toString('hex'), share_token: newToken(),
           },
         });
-        if (row) return reply({ ...view(row, true), created: true }, 201);
+        if (row) return authenticatedReply({ ...view(row, true), created: true }, 201);
         const [existing] = await db('?id=eq.' + draftId + '&select=' + metadata);
-        return reply(view(existing, true));
+        return authenticatedReply(view(existing, true));
       }
 
       if (!id && method === 'GET' && owner) {
         const rows = await db('?select=id,file_name,updated_at&order=updated_at.desc');
-        return reply(rows);
+        return authenticatedReply(rows);
       }
 
       if (!owner && !tokenFormat.test(secret)) return problem('Нужен ключ владельца или рабочая ссылка.', 401);
@@ -101,7 +113,7 @@ export default {
       }
       if (method === 'GET') {
         const [row] = await db(filter + '&select=' + metadata);
-        return row ? reply(view(row, owner)) : problem('Пространство не найдено или ссылка заменена.', 404);
+        return row ? authenticatedReply(view(row, owner)) : problem('Пространство не найдено или ссылка заменена.', 404);
       }
       if (method === 'PATCH') {
         const changes = await request.json();
